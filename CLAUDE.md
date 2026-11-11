@@ -34,6 +34,8 @@ Additional private context (event details, rules) is in `CLAUDE.local.md` when p
 - Windows, conda env `multi-agent-portfolio-analyzer` (Python 3.12), defined in `environment.yml` + `requirements.txt`.
 - Add dependencies to `requirements.txt` with pinned versions; tell the user to run `conda env update -f environment.yml --prune`. Don't install packages into the base env.
 - Secrets in `.env` (gitignored): never read, print or commit them.
+- Local LLM: `get_llm()` in `core/llm.py` wraps the Claude Code CLI (`claude -p`) on the user's subscription. It emulates tool calling and structured output through `--json-schema`. Every model call counts against the subscription's usage limits, so test with `--model haiku` and one date first.
+- Commands (run with the env's Python): `pytest` (no model calls), `python main.py --dates 2025-10-31 --model haiku` (one date), `python -m utils.make_practice_data` (regenerate the synthetic data in `data/`).
 
 ## Repo hygiene
 - Never copy external documentation files (PDFs etc.) or text extracted from them into the repo.

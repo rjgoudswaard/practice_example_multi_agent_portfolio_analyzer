@@ -4,16 +4,17 @@ A practice project for learning **LangGraph** and **LangChain** by building a mu
 
 The goal is a **transparent, modular decision-support system**, not a black-box trading bot. Specialised agents (analysts, portfolio manager, risk manager) each produce reasoning that can be inspected and challenged. Deterministic Python code handles anything that must be exactly right, such as statistics, investment constraints and rebalancing.
 
-> Status: scaffolding. The structure below is the target; folders are added as we build them.
+> Status: a working baseline. It runs end to end on synthetic practice data and uses asset prices only; macro, news and other data sources are still to be added.
 
-## How it works (target pipeline)
+## How it works
 
 ```
-data ──► statistics ──► analysts (market / macro / news) ──► portfolio manager
-          (Python)            (LLM agents, in parallel)         (LLM, structured weights)
-                                                                       │
-                     report ◄── risk manager ◄── constraint check ◄────┘
-                     (PDF)        (LLM)          (Python, rebalance if breached)
+statistics ──► market analyst ──► portfolio manager ──► risk review ──► risk manager ──► report
+ (Python)      (LLM agent with     (LLM, structured      (Python)  ▲        (LLM)         (PDF)
+                a tool)             weights)                 │      │
+                                                             ▼      │
+                                                          rebalance ┘
+                                                           (Python, only if a limit is breached)
 ```
 
 - **LangGraph** defines the workflow: nodes, edges, shared state, branching.
@@ -24,19 +25,27 @@ data ──► statistics ──► analysts (market / macro / news) ──► p
 
 ```
 multi_agent_portfolio_analyzer/
-├── core/            # Run harness: LLM factory, running reporting dates, saving results.
-│                    # Treated as stable; agents/workflow code should not need to change it.
-├── utils/           # Shared helpers: data loading, reporting (PDF), metrics.
-├── systems/         # The multi-agent system itself — most work happens here.
-│   ├── agents.py    # Agent definitions (prompts, tools, output schemas)
+├── core/            # Run harness, treated as stable
+│   ├── llm.py       # get_llm(): the chat model (locally: Claude Code on your Claude subscription)
+│   ├── session.py   # start_session(): one output folder per run
+│   ├── run.py       # run_date(): run one reporting date, log time and tokens
+│   └── results.py   # save the PDF per date, write_weights(): weights.csv
+├── utils/           # Shared helpers
+│   ├── data.py      # read_assets(as_of=...): never returns data after the date
+│   ├── metrics.py   # return, volatility, Sharpe-like score
+│   ├── portfolio.py # normalise weights, check constraints, rebalance
+│   ├── report.py    # build_report(result, path): the PDF
+│   └── make_practice_data.py  # generates the synthetic data
+├── systems/         # The multi-agent system itself: most work happens here
+│   ├── agents.py    # Agent definitions (prompts, output schemas, node functions)
 │   ├── tools.py     # Tools the agents can call
 │   ├── workflow.py  # LangGraph graph: nodes and edges
-│   └── state.py     # Shared state passed between nodes
-├── config.py        # Universe, constraints, reporting dates, model choice
-├── data/            # Local practice data (not committed if large or licensed)
-├── outputs/         # Run outputs: one report per date + weights.csv (gitignored)
-├── notebooks/       # Exploration and an end-to-end example notebook
-├── tests/           # Constraint and output validation tests
+│   └── state.py     # Shared state and runtime context
+├── config.py        # Constraints, reporting dates, model choice, file locations
+├── data/            # Synthetic practice data (generated, gitignored)
+├── outputs/         # Run outputs: <session id>/ with one PDF per date + weights.csv (gitignored)
+├── tests/           # Tests for the deterministic parts and the graph wiring (no model calls)
+├── example.ipynb    # Interactive end-to-end example
 ├── main.py          # CLI: run all reporting dates
 ├── environment.yml  # Conda environment
 └── requirements.txt # Pinned pip dependencies
@@ -57,15 +66,30 @@ After changing `requirements.txt`:
 conda env update -f environment.yml --prune
 ```
 
-API keys go in a local `.env` file (gitignored), never in code.
+### Model access
+
+No API key is needed. `core/llm.py` calls the Claude Code command line (`claude -p`) with the account you are logged in to in Claude Code, so model calls count against that subscription's usage limits. The executable is found on `PATH`, in the VS Code extension folder, or through the `CLAUDE_BIN` environment variable. The model is set with `MODEL` in `config.py` or `--model` on the command line.
+
+### Practice data
+
+```bash
+python -m utils.make_practice_data
+```
+
+This writes `data/assets.csv` (daily index levels for 23 assets, 2018-01-02 to 2026-03-31) and `data/assets-metadata.csv` (asset class, jurisdiction, currency). The numbers are simulated random walks, not market data.
 
 ## Usage
 
 ```bash
-python main.py            # run all reporting dates
+python main.py                               # all reporting dates in config.py
+python main.py --dates 2025-10-31            # chosen dates
+python main.py --model haiku                 # a faster, lighter model
+pytest                                       # tests, no model calls
 ```
 
-Or open `notebooks/example.ipynb` for an interactive walkthrough.
+Each run creates `outputs/<session id>/` with one PDF per reporting date and, once every date is approved, `weights.csv`. Timing, token usage and the SHA-256 of each output file are appended to `agents.log`.
+
+Or open `example.ipynb` for an interactive walkthrough.
 
 ## Learning resources
 

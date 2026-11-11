@@ -222,3 +222,6 @@ __marimo__/
 # Local Claude Code context (contains hackathon doc summaries)
 CLAUDE.local.md
 outputs/
+
+# Synthetic practice data, regenerate with: python -m utils.make_practice_data
+data/
