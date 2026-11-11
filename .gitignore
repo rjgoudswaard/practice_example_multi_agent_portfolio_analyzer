@@ -218,3 +218,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local Claude Code context (contains hackathon doc summaries)
+CLAUDE.local.md

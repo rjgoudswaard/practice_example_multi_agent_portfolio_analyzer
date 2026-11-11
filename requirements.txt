@@ -1,0 +1,2 @@
+# Python dependencies for this project, installed into the conda env via environment.yml.
+# Pin versions, e.g. pandas==2.2.3
