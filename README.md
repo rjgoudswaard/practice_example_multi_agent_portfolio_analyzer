@@ -68,12 +68,14 @@ multi_agent_portfolio_analyzer/
 │   ├── checks.py    # deterministic checks on the analyst's and report writer's claims
 │   ├── charts.py    # charts, workflow diagram and cover image, shared by report and notebook
 │   ├── report.py    # build_report(result, path): the PDF
-│   └── make_practice_data.py  # generates the synthetic data
+│   ├── make_practice_data.py  # generates the synthetic data
+│   └── make_guide_images.py   # draws the images of the guide in docs/
 ├── systems/         # The multi-agent system itself: most work happens here
 │   ├── agents.py    # Agent definitions (prompts, output schemas, node functions)
 │   ├── tools.py     # Tools the agents can call
 │   ├── workflow.py  # LangGraph graph: nodes, edges, the trace wrapper
 │   └── state.py     # Shared state (incl. the trace reducer) and runtime context
+├── docs/            # langgraph_langchain.md: guide to this repo's design, images in docs/img/
 ├── config.py        # Constraints, reporting dates, model choice, file locations
 ├── data/            # Synthetic practice data (generated, gitignored)
 ├── outputs/         # Run outputs: <session id>/ with one PDF per date + weights.csv (gitignored)
@@ -87,7 +89,7 @@ multi_agent_portfolio_analyzer/
 ### Code conventions
 
 - Every name imported from LangChain is aliased `LC_<name>` and every name from LangGraph `LG_<name>` (one import per line), e.g. `from langgraph.graph import StateGraph as LG_StateGraph`. Search for `LC_` or `LG_` to see where each framework is used. `core/` is the exception, because it stays unchanged.
-- When you add a node to the graph, also add it to `DIAGRAM_LAYOUT` and `NODE_KINDS` in `utils/charts.py` (diagram position and label) and to `NODE_PAGES` in `utils/report.py` (its report section).
+- When you add a node to the graph, also add it to `DIAGRAM_LAYOUT` and `NODE_KINDS` in `utils/charts.py` (diagram position and label), to `NODE_PAGES` in `utils/report.py` (its report section), to `NODE_DIAGRAMS` in `utils/make_guide_images.py` and as a section in `docs/langgraph_langchain.md` (its place in the guide; `tests/test_guide.py` checks this).
 
 ## Setup
 
@@ -125,6 +127,7 @@ python main.py                               # all reporting dates in config.py
 python main.py --dates 2025-10-31            # chosen dates
 python main.py --dates 2025-10-31 --model haiku   # quick test on a lighter model
 pytest                                       # tests, no model calls
+python -m utils.make_guide_images            # redraw the guide's images, no model calls
 ```
 
 Each run creates `outputs/<session id>/` with one PDF per reporting date and, once every date is approved, `weights.csv`. Timing, token usage and the SHA-256 of each output file are appended to `agents.log`.
@@ -132,6 +135,8 @@ Each run creates `outputs/<session id>/` with one PDF per reporting date and, on
 `example.ipynb` runs the graph once for one date with `workflow.stream(...)`, recording each node's output, then has one section per node with the same charts as the report. Re-running a chart cell costs no model calls. A last cell shows how to re-run a single node directly, e.g. to try a changed prompt.
 
 ## Learning resources
+
+**Guide to this repo:** [docs/langgraph_langchain.md](docs/langgraph_langchain.md) explains which parts are LangGraph and which are LangChain, how the workflow graph is built, who decides inside a node (code only, single model call, prebuilt `create_agent` loop, or a custom subgraph combining them) with a diagram per node, and the patterns for choosing the next node (code router, supervisor, parallel analysts, debate, human in the loop). The images are drawn from the code by `python -m utils.make_guide_images`; run it again after changing the workflow.
 
 - LangGraph docs: https://docs.langchain.com/oss/python/langgraph/overview
 - LangChain agents: https://docs.langchain.com/oss/python/langchain/agents

@@ -31,7 +31,8 @@ Additional private context (event details, rules) is in `CLAUDE.local.md` when p
 | New/changed agent (prompt, tools, output schema) | `systems/agents.py` |
 | New tool | `systems/tools.py` |
 | Graph wiring (nodes, edges, branches) | `systems/workflow.py`; wrap new nodes in `traced(...)` |
-| New node in the diagram and report | also `DIAGRAM_LAYOUT` + `NODE_KINDS` in `utils/charts.py` and `NODE_PAGES` in `utils/report.py` |
+| New node in the diagram and report | also `DIAGRAM_LAYOUT` + `NODE_KINDS` in `utils/charts.py`, `NODE_PAGES` in `utils/report.py`, `NODE_DIAGRAMS` in `utils/make_guide_images.py` and a section in `docs/langgraph_langchain.md` (`tests/test_guide.py` checks the last two) |
+| LangGraph/LangChain guide | text in `docs/langgraph_langchain.md` (edit directly); images drawn by `utils/make_guide_images.py` into `docs/img/`. Update both when a node's kind or inner steps change, then regenerate the images |
 | New field passed between nodes | `systems/state.py` (undeclared keys are silently dropped) |
 | Universe, constraints, dates, model choice | `config.py` (keep constraints configurable, never hardcode in prompts) |
 | Checks on agents' claims | `utils/checks.py` |
@@ -45,7 +46,7 @@ Additional private context (event details, rules) is in `CLAUDE.local.md` when p
 - Add dependencies to `requirements.txt` with pinned versions; tell the user to run `conda env update -f environment.yml --prune`. Don't install packages into the base env.
 - Secrets in `.env` (gitignored): never read, print or commit them.
 - Local LLM: `get_llm()` in `core/llm.py` wraps the Claude Code CLI (`claude -p`) on the user's subscription. It emulates tool calling and structured output through `--json-schema`. Every model call counts against the subscription's usage limits, so test with `--model haiku` and one date first.
-- Commands (run with the env's Python): `pytest` (no model calls), `python main.py --dates 2025-10-31 --model haiku` (one date), `python -m utils.make_practice_data` (regenerate the synthetic data in `data/`).
+- Commands (run with the env's Python): `pytest` (no model calls), `python main.py --dates 2025-10-31 --model haiku` (one date), `python -m utils.make_practice_data` (regenerate the synthetic data in `data/`), `python -m utils.make_guide_images` (no model calls; redraws the guide's images in `docs/img/`).
 - To inspect a PDF visually without model calls, build a report from a run with stub LLM nodes (see `_stub_run` in `tests/test_workflow.py`) and render it to images.
 - Shell pitfalls on this machine: `conda run ... python -c` cannot take multi-line code (write a script file instead), and Windows PowerShell 5.1 `Get-Content`/`Set-Content` corrupts UTF-8 files; edit files with the editor tools.
 
