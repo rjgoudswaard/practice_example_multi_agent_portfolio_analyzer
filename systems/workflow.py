@@ -17,9 +17,11 @@ LangGraph concepts used here:
 import time
 from collections.abc import Callable
 
-from langgraph.graph import END, START, StateGraph
-from langgraph.runtime import Runtime
-from langgraph.types import RetryPolicy
+from langgraph.graph import END as LG_END
+from langgraph.graph import START as LG_START
+from langgraph.graph import StateGraph as LG_StateGraph
+from langgraph.runtime import Runtime as LG_Runtime
+from langgraph.types import RetryPolicy as LG_RetryPolicy
 
 from systems.agents import analyst_node, portfolio_manager_node, report_writer_node, risk_manager_node
 from systems.state import PortfolioState, RunContext
@@ -30,7 +32,7 @@ from utils.portfolio import check_constraints, group_exposures, rebalance
 # --- Deterministic nodes -------------------------------------------------------
 
 
-def statistics_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+def statistics_node(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
     """Compute per-asset statistics from data up to the reporting date."""
     context = runtime.context
     prices = read_assets(as_of=context.reporting_date)
@@ -39,7 +41,7 @@ def statistics_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict
     return {"asset_stats": table.to_dict(orient="records")}
 
 
-def risk_review_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+def risk_review_node(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
     """Check the current weights against every constraint. Changes nothing itself."""
     constraints = runtime.context.constraints
     metadata = read_assets_metadata()
@@ -54,7 +56,7 @@ def risk_review_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dic
     }
 
 
-def rebalance_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+def rebalance_node(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
     """Bring the weights back inside the limits with a fixed rule."""
     weights, adjustments = rebalance(state["final_weights"], read_assets_metadata(), runtime.context.constraints)
     return {
@@ -64,7 +66,7 @@ def rebalance_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
     }
 
 
-def after_risk_review(state: PortfolioState, runtime: Runtime[RunContext]) -> str:
+def after_risk_review(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> str:
     """Router: rebalance while there are breaches and rebalances left, otherwise go on."""
     if state["breaches"] and state.get("rebalance_count", 0) < runtime.context.max_rebalances:
         return "rebalance"
@@ -82,7 +84,7 @@ def traced(name: str, node: Callable) -> Callable:
     pass, which would otherwise be overwritten by the next pass.
     """
 
-    def run_and_record(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+    def run_and_record(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
         started = time.perf_counter()
         update = node(state, runtime) or {}
         entry = {"node": name, "seconds": round(time.perf_counter() - started, 2), "wrote": sorted(update)}
@@ -102,9 +104,9 @@ def traced(name: str, node: Callable) -> Callable:
 
 
 def build_workflow():
-    graph = StateGraph(PortfolioState, context_schema=RunContext)
+    graph = LG_StateGraph(PortfolioState, context_schema=RunContext)
 
-    llm_retry = RetryPolicy(max_attempts=2)  # one retry if a model call fails or returns invalid output
+    llm_retry = LG_RetryPolicy(max_attempts=2)  # one retry if a model call fails or returns invalid output
 
     graph.add_node("statistics", traced("statistics", statistics_node))
     graph.add_node("analyst", traced("analyst", analyst_node), retry_policy=llm_retry)
@@ -115,13 +117,13 @@ def build_workflow():
     # No retry policy: the writer retries itself and falls back gracefully (see report_writer_node).
     graph.add_node("report_writer", traced("report_writer", report_writer_node))
 
-    graph.add_edge(START, "statistics")
+    graph.add_edge(LG_START, "statistics")
     graph.add_edge("statistics", "analyst")
     graph.add_edge("analyst", "portfolio_manager")
     graph.add_edge("portfolio_manager", "risk_review")
     graph.add_conditional_edges("risk_review", after_risk_review, ["rebalance", "risk_manager"])
     graph.add_edge("rebalance", "risk_review")
     graph.add_edge("risk_manager", "report_writer")
-    graph.add_edge("report_writer", END)
+    graph.add_edge("report_writer", LG_END)
 
     return graph.compile(name="markets_workflow")

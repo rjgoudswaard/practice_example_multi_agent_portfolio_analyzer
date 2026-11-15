@@ -15,11 +15,15 @@ validated before the next node sees it.
 from typing import Literal
 
 import pandas as pd
-from langchain.agents import create_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
-from langchain.agents.structured_output import ToolStrategy
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langgraph.runtime import Runtime
+from langchain.agents import create_agent as LC_create_agent
+from langchain.agents.middleware import ModelCallLimitMiddleware as LC_ModelCallLimitMiddleware
+from langchain.agents.middleware import ToolCallLimitMiddleware as LC_ToolCallLimitMiddleware
+from langchain.agents.structured_output import ToolStrategy as LC_ToolStrategy
+from langchain_core.messages import AIMessage as LC_AIMessage
+from langchain_core.messages import HumanMessage as LC_HumanMessage
+from langchain_core.messages import SystemMessage as LC_SystemMessage
+from langchain_core.messages import ToolMessage as LC_ToolMessage
+from langgraph.runtime import Runtime as LG_Runtime
 from pydantic import BaseModel, Field
 
 from core.llm import get_llm
@@ -65,7 +69,7 @@ def _constraints_text(constraints: dict) -> str:
     return "\n".join(lines)
 
 
-# --- Market analyst: create_agent with a tool ----------------------------------
+# --- Market analyst: LC_create_agent with a tool ----------------------------------
 
 ANALYST_PROMPT = """You are the market analyst of a central bank's reserve management team.
 You judge how attractive each asset in the investment universe is, using only the
@@ -84,24 +88,24 @@ def build_analyst(context: RunContext):
     model -> tools -> model until the model stops asking for tools. Middleware
     caps the loop so a confused model cannot burn tokens forever.
     """
-    return create_agent(
+    return LC_create_agent(
         model=get_llm(context.model),
         tools=[get_asset_statistics],
         system_prompt=ANALYST_PROMPT.format(lookback_days=context.lookback_days),
-        response_format=ToolStrategy(AnalystReport),  # the final answer must be an AnalystReport
+        response_format=LC_ToolStrategy(AnalystReport),  # the final answer must be an AnalystReport
         context_schema=RunContext,                    # tools read the reporting date from here
         middleware=[
-            ModelCallLimitMiddleware(run_limit=5),
-            ToolCallLimitMiddleware(tool_name="get_asset_statistics", run_limit=2),
+            LC_ModelCallLimitMiddleware(run_limit=5),
+            LC_ToolCallLimitMiddleware(tool_name="get_asset_statistics", run_limit=2),
         ],
         name="analyst",
     )
 
 
-def analyst_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+def analyst_node(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
     agent = build_analyst(runtime.context)
     request = f"Reporting date: {runtime.context.reporting_date}\n\nAsset statistics:\n{_stats_table(state)}"
-    result = agent.invoke({"messages": [HumanMessage(request)]}, context=runtime.context)
+    result = agent.invoke({"messages": [LC_HumanMessage(request)]}, context=runtime.context)
 
     report: AnalystReport | None = result.get("structured_response")
     if report is None:
@@ -110,10 +114,10 @@ def analyst_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
     # The agent's conversation stays private to this node; only the results and
     # a record of its tool calls go into the shared state. Each call is matched
     # with its result message to record whether it actually returned data.
-    tool_results = {message.tool_call_id: message for message in result["messages"] if isinstance(message, ToolMessage)}
+    tool_results = {message.tool_call_id: message for message in result["messages"] if isinstance(message, LC_ToolMessage)}
     tool_calls = []
     for message in result["messages"]:
-        if not isinstance(message, AIMessage):
+        if not isinstance(message, LC_AIMessage):
             continue
         for call in message.tool_calls:
             if call["name"] != get_asset_statistics.name:
@@ -150,7 +154,7 @@ The portfolio must respect these constraints:
 Use only asset ids from the statistics table. The weights must sum to 1."""
 
 
-def portfolio_manager_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+def portfolio_manager_node(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
     context = runtime.context
     # LangChain concept: with_structured_output makes the model answer with an
     # Allocation object instead of prose, so code can check it.
@@ -158,8 +162,8 @@ def portfolio_manager_node(state: PortfolioState, runtime: Runtime[RunContext]) 
     signals = pd.DataFrame(state["signals"]).to_csv(index=False)
     allocation: Allocation = llm.invoke(
         [
-            SystemMessage(PORTFOLIO_MANAGER_PROMPT.format(constraints=_constraints_text(context.constraints))),
-            HumanMessage(
+            LC_SystemMessage(PORTFOLIO_MANAGER_PROMPT.format(constraints=_constraints_text(context.constraints))),
+            LC_HumanMessage(
                 f"Reporting date: {context.reporting_date}\n\n"
                 f"Analyst summary:\n{state['analyst_summary']}\n\n"
                 f"Analyst signals:\n{signals}\n"
@@ -184,14 +188,14 @@ Use only the numbers you are given. If constraints are still breached, say so
 clearly and state that the portfolio is not approved."""
 
 
-def risk_manager_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+def risk_manager_node(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
     context = runtime.context
     held = {asset: round(weight, 4) for asset, weight in state["final_weights"].items() if weight > 0}
     exposures = {name: round(value, 4) for name, value in state["exposures"].items()}
     reply = get_llm(context.model).invoke(
         [
-            SystemMessage(RISK_MANAGER_PROMPT),
-            HumanMessage(
+            LC_SystemMessage(RISK_MANAGER_PROMPT),
+            LC_HumanMessage(
                 f"Reporting date: {context.reporting_date}\n"
                 f"Limits:\n{_constraints_text(context.constraints)}\n\n"
                 f"Final weights: {held}\n"
@@ -294,7 +298,7 @@ def _writer_briefing(state: PortfolioState, context: RunContext) -> str:
     )
 
 
-def report_writer_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+def report_writer_node(state: PortfolioState, runtime: LG_Runtime[RunContext]) -> dict:
     """Write the report's prose. Unlike the other agents, a failure here does not stop the run.
 
     The weights do not depend on this node, so if the model fails twice the
@@ -304,7 +308,7 @@ def report_writer_node(state: PortfolioState, runtime: Runtime[RunContext]) -> d
     """
     context = runtime.context
     llm = get_llm(context.model).with_structured_output(ReportDraft)
-    messages = [SystemMessage(REPORT_WRITER_PROMPT), HumanMessage(_writer_briefing(state, context))]
+    messages = [LC_SystemMessage(REPORT_WRITER_PROMPT), LC_HumanMessage(_writer_briefing(state, context))]
     last_error = None
     for _ in range(2):
         try:

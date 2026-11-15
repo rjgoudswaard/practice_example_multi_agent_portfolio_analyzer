@@ -9,7 +9,8 @@ an error message so it can correct itself.
 
 from typing import Literal
 
-from langchain.tools import ToolRuntime, tool
+from langchain.tools import ToolRuntime as LC_ToolRuntime
+from langchain.tools import tool as LC_tool
 from pydantic import BaseModel, Field
 
 from systems.state import RunContext
@@ -24,8 +25,8 @@ class AssetStatisticsArgs(BaseModel):
     )
 
 
-@tool(args_schema=AssetStatisticsArgs)
-def get_asset_statistics(lookback_days: int, asset_class: str | None = None, *, runtime: ToolRuntime[RunContext]) -> str:
+@LC_tool(args_schema=AssetStatisticsArgs)
+def get_asset_statistics(lookback_days: int, asset_class: str | None = None, *, runtime: LC_ToolRuntime[RunContext]) -> str:
     """Annualised mean return, volatility and Sharpe-like score per asset over the last `lookback_days` trading days before the reporting date."""
     try:
         # The date comes from the runtime context, not from the model: no look-ahead.
