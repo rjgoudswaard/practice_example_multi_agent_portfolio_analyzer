@@ -6,12 +6,16 @@ arguments and output path are a fixed contract; everything inside may change.
 Layout:
 - cover page;
 - contents (generated from the headings, with page numbers and PDF bookmarks);
-- executive summary (unnumbered): key figures, points for attention, key
-  messages, market view, final allocation;
+- executive summary (unnumbered): key figures and points for attention (code),
+  then headline, key messages, positioning, risks and review points (report writer);
 - 1   how the report was made: the workflow graph and the path this run took;
-- 2-6 one section per node, each headed by a small diagram that highlights where
-      in the graph the reader is;
-- 7   controls and checks: approval against the limits, consistency checks.
+- 2-7 one section per node, each headed by a small diagram that highlights where
+      in the graph the reader is, then the report writer's commentary, then the
+      node's own output (the agents' texts are kept as the source);
+- 8   controls and checks: approval against the limits, consistency checks on
+      the analyst and on the report writer.
+
+If the report writer produced nothing, the report falls back to the agents' own texts.
 
 The charts come from `utils/charts.py`, the same functions the notebook uses.
 """
@@ -95,6 +99,13 @@ NODE_PAGES = [
         "Risk manager (LLM, plain text)",
         "One plain model call that explains the final portfolio to the investment committee, using only the "
         "numbers it is given. Its text is for people only; no code consumes it.",
+    ),
+    (
+        ("report_writer",),
+        "Report writer (LLM, structured output)",
+        "One model call that writes the prose of this report (the executive summary and the commentary at the "
+        "start of each section) from a briefing assembled by code: the other agents' texts, the key figures and "
+        "the checks. It takes no decisions and changes no figures; code checks every percentage it quotes.",
     ),
 ]
 
@@ -310,8 +321,32 @@ def _contents_page() -> list:
     return [_paragraph("Contents", "Title"), Spacer(1, 0.3 * cm), contents, PageBreak()]
 
 
+def _bullets(lines: list[str]) -> list[Paragraph]:
+    return [Paragraph(f"• {escape(line)}", STYLES["BodyText"]) for line in lines]
+
+
+def _commentary(result: dict, section: str) -> list:
+    """The report writer's commentary for one section, set apart by a blue bar (empty if there is none)."""
+    texts = [item["text"] for item in (result.get("report_draft") or {}).get("sections", []) if item["section"] == section]
+    if not texts:
+        return []
+    box = Table([[[_paragraph(texts[0]), _paragraph("Commentary by the report writer agent.", LABEL)]]],
+                colWidths=[PAGE_WIDTH])
+    box.setStyle(TableStyle([
+        ("LINEBEFORE", (0, 0), (0, 0), 2.5, colors.HexColor("#4C72B0")),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f4f6f9")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    return [Spacer(1, 0.2 * cm), box, Spacer(1, 0.2 * cm)]
+
+
 def _executive_summary(result: dict, headings: Headings, sections: dict[str, int]) -> list:
-    flags = result.get("analyst_flags") or []
+    analyst_flags = result.get("analyst_flags") or []
+    report_flags = result.get("report_flags") or []
+    flags = analyst_flags + report_flags
+    draft = result.get("report_draft") or {}
     limits = {cap["name"]: cap["max"] for cap in config.CONSTRAINTS["group_caps"]}
     approved = result.get("approved")
 
@@ -321,8 +356,9 @@ def _executive_summary(result: dict, headings: Headings, sections: dict[str, int
     for name, exposure in result["exposures"].items():
         tiles.append((name, _pct(exposure), f"limit {_pct(limits[name])}",
                       "error" if exposure > limits[name] + 1e-6 else "neutral"))
-    tiles.append(("Review flags", str(len(flags)), "analyst checks", "warning" if flags else "ok"))
+    tiles.append(("Review flags", str(len(flags)), "consistency checks", "warning" if flags else "ok"))
 
+    # Points for attention are written by code, not by a model.
     attention = []
     if not approved:
         attention.append(f"Constraints still breached: {'; '.join(result.get('breaches') or [])} "
@@ -330,32 +366,58 @@ def _executive_summary(result: dict, headings: Headings, sections: dict[str, int
     if result.get("risk_adjustments"):
         attention.append(f"The risk review changed the proposal: {'; '.join(result['risk_adjustments'])} "
                          f"(section {sections['risk_review']}).")
-    if flags:
-        attention.append(f"{len(flags)} consistency flag(s) on the analyst's output need human review "
+    if analyst_flags:
+        attention.append(f"{len(analyst_flags)} consistency flag(s) on the analyst's output need human review "
+                         f"(section {sections['controls']}).")
+    if report_flags:
+        attention.append(f"{len(report_flags)} flag(s) on the report writer's text need human review "
                          f"(section {sections['controls']}).")
     if not attention:
         attention.append("No limit breaches, no adjustments by the risk review and no consistency flags.")
 
-    return [
-        headings.unnumbered("Executive summary"),
+    story = [headings.unnumbered("Executive summary")]
+    if draft.get("headline"):
+        story.append(_paragraph(draft["headline"], "Heading3"))
+    story += [
         _paragraph(f"Reporting date {result['reporting_date']}. Reserve portfolio of "
                    f"{len(result['asset_stats'])} investable indices.", NOTE),
         Spacer(1, 0.3 * cm),
         _tiles(tiles),
         _paragraph("Points for attention", "Heading3"),
-        *[Paragraph(f"• {escape(line)}", STYLES["BodyText"]) for line in attention],
-        _paragraph("Key messages", "Heading3"),
-        _paragraph(result.get("risk_commentary", "")),
-        _paragraph(f"Written by the risk manager agent (section {sections['risk_manager']}); "
-                   f"the figures it cites are checked by code in section {sections['controls']}.", NOTE),
-        _paragraph("Market view", "Heading3"),
-        _paragraph(result.get("analyst_summary", "")),
-        _paragraph(f"Written by the market analyst agent (section {sections['analyst']}).", NOTE),
-        KeepTogether([
-            _paragraph("Final allocation", "Heading3"),
-            _figure(charts.allocation_chart(result, result["final_weights"], "Final weights"), PAGE_WIDTH * 0.9),
-        ]),
+        *_bullets(attention),
     ]
+    if draft:
+        def refs(sources: list[str]) -> str:
+            numbers = sorted({sections[source] for source in sources if source in sections})
+            return f" (section {', '.join(map(str, numbers))})" if numbers else ""
+
+        story += [
+            _paragraph("Key messages", "Heading3"),
+            *_bullets([message["text"] + refs(message.get("sources", [])) for message in draft["key_messages"]]),
+            _paragraph("Positioning", "Heading3"),
+            _paragraph(draft["positioning"]),
+            _paragraph("Main risks", "Heading3"),
+            *_bullets(draft["main_risks"]),
+            _paragraph("For the committee to review", "Heading3"),
+            *_bullets(draft["watch_points"]),
+            _paragraph(f"Written by the report writer agent (section {sections['report_writer']}) from the other "
+                       f"agents' outputs; the percentages it quotes are checked by code (section "
+                       f"{sections['controls']}).", NOTE),
+        ]
+    else:  # the writer failed: fall back to the agents' own texts
+        story += [
+            _paragraph("Key messages", "Heading3"),
+            _paragraph(result.get("risk_commentary", "")),
+            _paragraph(f"Written by the risk manager agent (section {sections['risk_manager']}).", NOTE),
+            _paragraph("Market view", "Heading3"),
+            _paragraph(result.get("analyst_summary", "")),
+            _paragraph(f"Written by the market analyst agent (section {sections['analyst']}).", NOTE),
+        ]
+    story.append(KeepTogether([
+        _paragraph("Final allocation", "Heading3"),
+        _figure(charts.allocation_chart(result, result["final_weights"], "Final weights"), PAGE_WIDTH * 0.9),
+    ]))
+    return story
 
 
 # --- Numbered sections --------------------------------------------------------------------------
@@ -373,6 +435,7 @@ def _process_section(result: dict, graph, headings: Headings) -> list:
             "a language model for judgement and explanation, and must answer in a validated format where code "
             "uses the result. The dashed edges are decisions made by a router function, not by a model."
         ),
+        *_commentary(result, "process"),
         headings.subsection_heading("Workflow"),
         _figure(charts.graph_diagram(graph, trace)),
     ]
@@ -429,7 +492,7 @@ def _node_content(nodes: tuple[str, ...], result: dict, headings: Headings) -> l
             [asset, row["signal"], f"{row['sharpe_like']:.2f}", row["rationale"]] for asset, row in signals.iterrows()
         ]
         return [
-            headings.subsection_heading("Summary"),
+            headings.subsection_heading("The analyst's own summary"),
             _paragraph(result.get("analyst_summary", "")),
             _paragraph(f"Tool calls made by the analyst: {calls_text}", NOTE),
             headings.subsection_heading("Signals against the numbers"),
@@ -440,7 +503,7 @@ def _node_content(nodes: tuple[str, ...], result: dict, headings: Headings) -> l
 
     if nodes == ("portfolio_manager",):
         return [
-            headings.subsection_heading("Rationale"),
+            headings.subsection_heading("The portfolio manager's rationale"),
             _paragraph(result.get("pm_rationale", "")),
             headings.subsection_heading("Proposed allocation"),
             _figure(charts.allocation_chart(result, result["proposed_weights"], "Proposed weights")),
@@ -472,13 +535,39 @@ def _node_content(nodes: tuple[str, ...], result: dict, headings: Headings) -> l
             [asset, row["asset_class"], row["jurisdiction"], _pct(row["final"])] for asset, row in held.iterrows()
         ]
         return [
-            headings.subsection_heading("Commentary"),
+            headings.subsection_heading("The risk manager's commentary"),
             _paragraph(result.get("risk_commentary", "")),
             headings.subsection_heading("What the risk manager was given"),
             _paragraph("The final weights below, the exposure per limit, the adjustments of the risk review "
                        "and the asset statistics.", NOTE),
             Spacer(1, 0.2 * cm),
             _table(rows, [4.5, 4, 3, 3]),
+        ]
+
+    if nodes == ("report_writer",):
+        draft = result.get("report_draft") or {}
+        if not draft:
+            return [_paragraph("The report writer produced no text for this date; the report shows the agents' own "
+                               "texts instead (see section on controls).")]
+        written = [item["section"] for item in draft.get("sections", [])]
+        return [
+            headings.subsection_heading("What the writer was given"),
+            *_bullets([
+                "The texts of the other agents: the analyst's summary, the portfolio manager's rationale and the "
+                "risk manager's commentary.",
+                "Key figures formatted by code: statistics and signals per asset, proposed and final weights per "
+                "asset class and jurisdiction, exposure per limit, and the risk review's adjustments.",
+                "The path the workflow took and the analyst consistency flags.",
+            ]),
+            headings.subsection_heading("What it wrote"),
+            *_bullets([
+                f"The headline, {len(draft.get('key_messages', []))} key messages, the positioning, "
+                f"{len(draft.get('main_risks', []))} main risks and {len(draft.get('watch_points', []))} review "
+                "points in the executive summary.",
+                f"A commentary for {len(written)} sections: {', '.join(written)}.",
+            ]),
+            _paragraph("The writer's texts are shown in boxes with a blue bar, so they can always be told apart "
+                       "from the agents' own words and from figures computed by code.", NOTE),
         ]
     return []
 
@@ -491,6 +580,7 @@ def _node_sections(result: dict, graph, headings: Headings) -> list:
             PageBreak(),
             _figure(charts.graph_diagram(graph, trace, current=nodes, compact=True)),
             KeepTogether([headings.section_heading(title), _paragraph(description, NOTE)]),
+            *_commentary(result, nodes[0]),
             *_node_content(nodes, result, headings),
         ]
     return story
@@ -514,10 +604,19 @@ def _controls_section(result: dict, headings: Headings) -> list:
     else:
         consistency = _banner("Checks passed: the analyst's text matches its tool calls and covers every asset.",
                               [], "ok")
+    report_flags = result.get("report_flags") or []
+    if report_flags:
+        writer_check = _banner(f"NEEDS REVIEW: {len(report_flags)} check(s) on the report writer's text",
+                               report_flags, "warning")
+    else:
+        writer_check = _banner("Checks passed: every percentage the report writer quotes matches the results, "
+                               "and every section has a commentary.", [], "ok")
     return [
         PageBreak(),
         headings.section_heading("Controls and checks"),
-        _paragraph("Everything in this section is decided by deterministic code, not by a language model.", NOTE),
+        _paragraph("The outcomes in this section are decided by deterministic code, not by a language model; "
+                   "only the commentary box is written by the report writer.", NOTE),
+        *_commentary(result, "controls"),
         headings.subsection_heading("Investment limits and approval"),
         _paragraph("The final weights are checked against every limit in the configuration. A portfolio that "
                    "breaches a limit is not approved and no weights are submitted for that date."),
@@ -532,6 +631,13 @@ def _controls_section(result: dict, headings: Headings) -> list:
                    "portfolio; it asks a human to review the analyst's text."),
         Spacer(1, 0.2 * cm),
         consistency,
+        headings.subsection_heading("Report writer checks"),
+        _paragraph("Code checks that every percentage the report writer quotes is a rounding of a figure in the "
+                   "results (weights, totals per asset class and jurisdiction, exposures, limits, statistics, "
+                   "adjustments), and that it wrote a commentary for every section. It is a pattern check: it "
+                   "catches invented or mistyped percentages, not every possible misstatement."),
+        Spacer(1, 0.2 * cm),
+        writer_check,
     ]
 
 

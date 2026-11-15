@@ -1,7 +1,7 @@
 """The workflow as an explicit LangGraph graph.
 
-    statistics -> analyst -> portfolio_manager -> risk_review -+-> risk_manager -> END
-     (Python)      (LLM)          (LLM)            (Python)    |       (LLM)
+    statistics -> analyst -> portfolio_manager -> risk_review -+-> risk_manager -> report_writer -> END
+     (Python)      (LLM)          (LLM)            (Python)    |       (LLM)           (LLM)
                                                       ^        v
                                                       +--- rebalance (Python)
 
@@ -21,7 +21,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import RetryPolicy
 
-from systems.agents import analyst_node, portfolio_manager_node, risk_manager_node
+from systems.agents import analyst_node, portfolio_manager_node, report_writer_node, risk_manager_node
 from systems.state import PortfolioState, RunContext
 from utils.data import read_assets, read_assets_metadata
 from utils.metrics import asset_statistics
@@ -90,8 +90,9 @@ def traced(name: str, node: Callable) -> Callable:
             entry["breaches"] = update["breaches"]
         if "risk_adjustments" in update:
             entry["adjustments"] = update["risk_adjustments"]
-        if update.get("analyst_flags"):
-            entry["flags"] = len(update["analyst_flags"])
+        flags = update.get("analyst_flags") or update.get("report_flags")
+        if flags:
+            entry["flags"] = len(flags)
         return {**update, "trace": [entry]}  # a one-item list: the reducer appends it
 
     return run_and_record
@@ -111,6 +112,8 @@ def build_workflow():
     graph.add_node("risk_review", traced("risk_review", risk_review_node))
     graph.add_node("rebalance", traced("rebalance", rebalance_node))
     graph.add_node("risk_manager", traced("risk_manager", risk_manager_node), retry_policy=llm_retry)
+    # No retry policy: the writer retries itself and falls back gracefully (see report_writer_node).
+    graph.add_node("report_writer", traced("report_writer", report_writer_node))
 
     graph.add_edge(START, "statistics")
     graph.add_edge("statistics", "analyst")
@@ -118,6 +121,7 @@ def build_workflow():
     graph.add_edge("portfolio_manager", "risk_review")
     graph.add_conditional_edges("risk_review", after_risk_review, ["rebalance", "risk_manager"])
     graph.add_edge("rebalance", "risk_review")
-    graph.add_edge("risk_manager", END)
+    graph.add_edge("risk_manager", "report_writer")
+    graph.add_edge("report_writer", END)
 
     return graph.compile(name="markets_workflow")

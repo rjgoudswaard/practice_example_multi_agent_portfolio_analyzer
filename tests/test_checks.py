@@ -1,6 +1,7 @@
-"""Tests for the deterministic checks on the analyst's claims (no model calls)."""
+"""Tests for the deterministic checks on the agents' claims (no model calls)."""
 
-from utils.checks import check_analyst
+import config
+from utils.checks import REPORT_SECTIONS, check_analyst, check_report
 
 UNIVERSE = ["DE_CASH", "US_EQUITY_TECH"]
 SIGNALS = [
@@ -41,6 +42,43 @@ def test_window_from_a_failed_call_does_not_count_as_computed():
     failed = {"tool": "get_asset_statistics", "arguments": {"lookback_days": 63}, "ok": False}
     flags = _check("The 63-day window shows calm markets.", tool_calls=[failed])
     assert any("63-day" in flag for flag in flags)
+
+
+STATE = {
+    "asset_stats": [
+        {"asset_id": "DE_CASH", "asset_class": "cash", "jurisdiction": "DE", "mean_return": 0.016, "volatility": 0.002},
+        {"asset_id": "US_EQUITY_TECH", "asset_class": "equity", "jurisdiction": "US", "mean_return": 0.156,
+         "volatility": 0.239},
+    ],
+    "proposed_weights": {"DE_CASH": 0.7, "US_EQUITY_TECH": 0.3},
+    "final_weights": {"DE_CASH": 0.8, "US_EQUITY_TECH": 0.2},
+    "exposures": {"Equities": 0.2, "US jurisdiction": 0.2, "Corporate bonds": 0.0},
+    "risk_adjustments": ["US jurisdiction scaled from 30.0% down to 20%"],
+}
+
+
+def _draft(text):
+    return {
+        "headline": text, "key_messages": [], "positioning": "", "main_risks": [], "watch_points": [],
+        "sections": [{"section": section, "text": ""} for section in REPORT_SECTIONS],
+    }
+
+
+def test_report_with_supported_percentages_has_no_flags():
+    # 80% cash (weight), 20% equities, 40% limit, 15.6% return, 30.0% from the adjustment, 10% decrease.
+    text = "Cash is 80% and equities 20.0% against a 40% limit; tech returned 15.6%; US was 30.0%, now 10% lower."
+    assert check_report(_draft(text), STATE, config.CONSTRAINTS) == []
+
+
+def test_report_with_an_invented_percentage_is_flagged():
+    flags = check_report(_draft("Equities are 27.5% of the portfolio."), STATE, config.CONSTRAINTS)
+    assert flags == ["Headline quotes 27.5%, which matches no figure in the results."]
+
+
+def test_report_missing_a_section_commentary_is_flagged():
+    draft = _draft("")
+    draft["sections"] = draft["sections"][1:]
+    assert check_report(draft, STATE, config.CONSTRAINTS) == ["The writer gave no commentary for: process."]
 
 
 def test_missing_unknown_and_duplicate_signals_are_flagged():

@@ -53,6 +53,10 @@ class PortfolioState(TypedDict, total=False):
     # risk_manager node (LLM, plain text)
     risk_commentary: str
 
+    # report_writer node (LLM, structured output)
+    report_draft: dict             # headline, key messages, positioning, risks, watch points, per-section texts
+    report_flags: list[str]        # figures the writer quoted that match nothing in the results, etc.
+
     # every node (added by the `traced` wrapper in workflow.py)
     # LangGraph concept: a *reducer*. Normally a returned value replaces the old
     # one. With `Annotated[list, operator.add]`, LangGraph combines old and new

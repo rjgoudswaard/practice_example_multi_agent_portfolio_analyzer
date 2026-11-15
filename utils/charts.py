@@ -196,7 +196,8 @@ DIAGRAM_LAYOUT = {
     "portfolio_manager": (3, 0),
     "risk_review": (4, 0),
     "risk_manager": (5, 0),
-    "__end__": (6, 0),
+    "report_writer": (6, 0),
+    "__end__": (7, 0),
     "rebalance": (4, -1),
 }
 NODE_KINDS = {
@@ -206,6 +207,7 @@ NODE_KINDS = {
     "risk_review": "Python",
     "rebalance": "Python",
     "risk_manager": "LLM",
+    "report_writer": "LLM",
 }
 DONE = {"facecolor": "#d6e4f0", "edgecolor": "#4C72B0", "text": "#1a1a1a", "linestyle": "-"}
 CURRENT = {"facecolor": "#1f4e79", "edgecolor": "#1f4e79", "text": "white", "linestyle": "-"}

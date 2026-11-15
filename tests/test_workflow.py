@@ -3,6 +3,7 @@
 import config
 import systems.workflow as workflow_module
 from systems.state import RunContext
+from utils.checks import REPORT_SECTIONS
 from utils.data import read_assets_metadata
 from utils.portfolio import check_constraints, normalise_weights
 from utils.report import build_report
@@ -22,9 +23,21 @@ def _stub_run(monkeypatch) -> dict:
     def fake_risk_manager(state, runtime):
         return {"risk_commentary": "stub"}
 
+    def fake_report_writer(state, runtime):
+        draft = {
+            "headline": "stub headline",
+            "key_messages": [{"text": "Equities are capped at 40%.", "sources": ["risk_review"]}],
+            "positioning": "stub",
+            "main_risks": ["stub"],
+            "watch_points": ["stub"],
+            "sections": [{"section": section, "text": "stub"} for section in REPORT_SECTIONS],
+        }
+        return {"report_draft": draft, "report_flags": []}
+
     monkeypatch.setattr(workflow_module, "analyst_node", fake_analyst)
     monkeypatch.setattr(workflow_module, "portfolio_manager_node", fake_portfolio_manager)
     monkeypatch.setattr(workflow_module, "risk_manager_node", fake_risk_manager)
+    monkeypatch.setattr(workflow_module, "report_writer_node", fake_report_writer)
 
     context = RunContext(
         reporting_date="2025-10-31",
@@ -47,7 +60,8 @@ def test_breaching_proposal_is_rebalanced_and_approved(monkeypatch):
     # The trace reducer appended one entry per node run, so the loop is visible.
     path = [entry["node"] for entry in result["trace"]]
     assert path == [
-        "statistics", "analyst", "portfolio_manager", "risk_review", "rebalance", "risk_review", "risk_manager"
+        "statistics", "analyst", "portfolio_manager", "risk_review", "rebalance", "risk_review", "risk_manager",
+        "report_writer",
     ]
     assert result["trace"][3]["breaches"]       # first review found breaches
     assert result["trace"][5]["breaches"] == []  # second review found none
@@ -59,5 +73,10 @@ def test_report_is_built(monkeypatch, tmp_path):
 
     path = tmp_path / "report.pdf"
     build_report(result, path)
-
     assert path.read_bytes().startswith(b"%PDF")
+
+    # Fallback: the report still builds when the writer produced nothing.
+    result.update(report_draft={}, report_flags=["The report writer failed (stub)."])
+    fallback = tmp_path / "fallback.pdf"
+    build_report(result, fallback)
+    assert fallback.read_bytes().startswith(b"%PDF")

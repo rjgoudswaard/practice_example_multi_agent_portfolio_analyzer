@@ -1,4 +1,4 @@
-"""Deterministic checks on what an agent claims, compared with what it did.
+"""Deterministic checks on what an agent claims, compared with what it did or with the results.
 
 A model can write things that are not true about its own work, e.g. "the tool
 was unavailable" when it never called the tool. These checks compare the
@@ -72,4 +72,67 @@ def check_analyst(
     if duplicated:
         flags.append(f"More than one signal for: {', '.join(duplicated)}.")
 
+    return flags
+
+
+# --- Report writer ----------------------------------------------------------------------
+
+PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s?%")
+REPORT_SECTIONS = ["process", "statistics", "analyst", "portfolio_manager", "risk_review", "risk_manager", "controls"]
+
+
+def known_percentages(state: dict, constraints: dict) -> list[float]:
+    """Every percentage the results support, in percent: weights, groupings, exposures, limits, statistics."""
+    fractions = [0.0, 1.0]
+    rows = state.get("asset_stats", [])
+    for key in ("proposed_weights", "final_weights"):
+        weights = state.get(key) or {}
+        fractions += weights.values()
+        for column in ("asset_class", "jurisdiction"):  # totals per asset class and per jurisdiction
+            totals: dict[str, float] = {}
+            for row in rows:
+                totals[row[column]] = totals.get(row[column], 0.0) + weights.get(row["asset_id"], 0.0)
+            fractions += totals.values()
+    proposed, final = state.get("proposed_weights") or {}, state.get("final_weights") or {}
+    fractions += [abs(final.get(asset, 0.0) - proposed.get(asset, 0.0)) for asset in final]
+    limits = {cap["name"]: cap["max"] for cap in constraints["group_caps"]}
+    fractions += limits.values()
+    for name, exposure in (state.get("exposures") or {}).items():
+        fractions += [exposure, limits.get(name, exposure) - exposure]
+    for row in rows:
+        fractions += [row["mean_return"], row["volatility"]]
+    known = [100 * value for value in fractions]
+    # Percentages inside texts written by code (rebalance adjustments, breaches) are trustworthy too.
+    for line in (state.get("risk_adjustments") or []) + (state.get("breaches") or []):
+        known += [float(value) for value in PERCENT.findall(line)]
+    return known
+
+
+def _matches(quoted: str, known: list[float]) -> bool:
+    """True if `quoted` (e.g. "33" or "33.1") is a rounding of a known value."""
+    decimals = len(quoted.split(".")[1]) if "." in quoted else 0
+    tolerance = 0.5 * 10 ** -decimals + 1e-9
+    return any(abs(value - float(quoted)) <= tolerance for value in known)
+
+
+def check_report(draft: dict, state: dict, constraints: dict) -> list[str]:
+    """Flags where the report writer's draft quotes unsupported figures or leaves out a section."""
+    flags = []
+    written = [section["section"] for section in draft.get("sections", [])]
+    missing = [section for section in REPORT_SECTIONS if section not in written]
+    if missing:
+        flags.append(f"The writer gave no commentary for: {', '.join(missing)}.")
+
+    texts = [("Headline", draft.get("headline", "")), ("Positioning", draft.get("positioning", ""))]
+    texts += [(f"Key message {n}", m["text"]) for n, m in enumerate(draft.get("key_messages", []), start=1)]
+    texts += [(f"Risk {n}", text) for n, text in enumerate(draft.get("main_risks", []), start=1)]
+    texts += [(f"Watch point {n}", text) for n, text in enumerate(draft.get("watch_points", []), start=1)]
+    texts += [(f"Commentary {s['section']}", s["text"]) for s in draft.get("sections", [])]
+
+    known = known_percentages(state, constraints)
+    for where, text in texts:
+        unsupported = [quoted for quoted in PERCENT.findall(text) if not _matches(quoted, known)]
+        if unsupported:
+            flags.append(f"{where} quotes {', '.join(q + '%' for q in unsupported)}, which matches no figure "
+                         "in the results.")
     return flags

@@ -4,7 +4,8 @@ Three ways of using a model are shown, from most to least expensive:
 
 * market analyst: a LangChain `create_agent` (a ready-made tool loop) with one
   tool and a structured final answer;
-* portfolio manager: one model call with structured output (no tools needed);
+* portfolio manager and report writer: one model call with structured output
+  (no tools needed);
 * risk manager: one plain model call that returns text.
 
 Anything code consumes (signals, weights) is a Pydantic model, so it is
@@ -24,7 +25,7 @@ from pydantic import BaseModel, Field
 from core.llm import get_llm
 from systems.state import PortfolioState, RunContext
 from systems.tools import get_asset_statistics
-from utils.checks import check_analyst
+from utils.checks import REPORT_SECTIONS, check_analyst, check_report
 from utils.portfolio import normalise_weights
 
 # --- Output schemas ----------------------------------------------------------
@@ -203,3 +204,121 @@ def risk_manager_node(state: PortfolioState, runtime: Runtime[RunContext]) -> di
         config={"run_name": "risk_manager_llm"},
     )
     return {"risk_commentary": reply.content}
+
+
+# --- Report writer: one call with structured output ------------------------------
+
+Source = Literal["statistics", "analyst", "portfolio_manager", "risk_review", "risk_manager", "controls"]
+
+
+class KeyMessage(BaseModel):
+    text: str = Field(description="One or two sentences.")
+    sources: list[Source] = Field(description="The parts of the results this message rests on.")
+
+
+class SectionCommentary(BaseModel):
+    section: Literal["process", "statistics", "analyst", "portfolio_manager", "risk_review", "risk_manager", "controls"]
+    text: str = Field(description="Two to four sentences on what this part of the report shows for this date.")
+
+
+class ReportDraft(BaseModel):
+    headline: str = Field(description="One sentence: the main conclusion for this date.")
+    key_messages: list[KeyMessage] = Field(description="Three to five key messages for the committee.")
+    positioning: str = Field(description="Three to five sentences: the final positioning and the reasons for it.")
+    main_risks: list[str] = Field(description="Two to four main risks left in the portfolio, one sentence each.")
+    watch_points: list[str] = Field(description="One to three things the committee should review or monitor.")
+    sections: list[SectionCommentary] = Field(description="Exactly one commentary for each section.")
+
+
+REPORT_WRITER_PROMPT = """You are the report writer of a central bank's reserve management team.
+You write the investment report for the investment committee from the outputs of the other
+agents and of the deterministic checks. You take no decisions and change no figures.
+Rules:
+- Use only the information in the briefing. Do not invent facts, causes or numbers.
+- When you quote a percentage, copy it exactly as it appears in the briefing.
+- Write for a committee: clear, neutral and concise. No headings or bullet characters in your texts.
+- If the portfolio is not approved, or there are review flags, say so plainly.
+- The sections are: process (how the workflow ran), statistics, analyst, portfolio_manager,
+  risk_review, risk_manager, controls (approval and consistency checks)."""
+
+
+def _by_group(state: PortfolioState, weights: dict[str, float], column: str) -> str:
+    totals: dict[str, float] = {}
+    for row in state["asset_stats"]:
+        totals[row[column]] = totals.get(row[column], 0.0) + weights.get(row["asset_id"], 0.0)
+    return ", ".join(f"{group} {value:.1%}" for group, value in sorted(totals.items()) if value > 0)
+
+
+def _writer_briefing(state: PortfolioState, context: RunContext) -> str:
+    """Everything the writer may use, assembled by code from the state (numbers pre-formatted)."""
+    stats = pd.DataFrame(state["asset_stats"]).set_index("asset_id")
+    signals = pd.DataFrame(state.get("signals") or [], columns=["asset_id", "signal"]).set_index("asset_id")
+    table = stats[["asset_class", "jurisdiction"]].join(signals)
+    table["return"] = stats["mean_return"].map(lambda v: f"{v:.1%}")
+    table["volatility"] = stats["volatility"].map(lambda v: f"{v:.1%}")
+    limits = {cap["name"]: cap["max"] for cap in context.constraints["group_caps"]}
+    exposures = "; ".join(
+        f"{name} {value:.1%} (limit {limits[name]:.1%})" for name, value in state["exposures"].items()
+    )
+    held = ", ".join(
+        f"{asset} {weight:.1%}" for asset, weight in sorted(state["final_weights"].items(), key=lambda x: -x[1])
+        if weight > 0
+    )
+    tool_calls = state.get("analyst_tool_calls") or []
+    return "\n".join(
+        [
+            f"Reporting date: {context.reporting_date}",
+            f"Status: {'APPROVED' if state['approved'] else 'NOT APPROVED'}; "
+            f"breaches still open: {'; '.join(state['breaches']) or 'none'}",
+            "Workflow path: " + " -> ".join(entry["node"] for entry in state.get("trace") or []),
+            "",
+            f"[statistics] Per asset over the last {context.lookback_days} trading days, with the analyst's signal:",
+            table.to_csv(),
+            "[analyst] Summary: " + state.get("analyst_summary", ""),
+            f"[analyst] Tool calls: {len(tool_calls)} ({sum(1 for c in tool_calls if c.get('ok'))} returned data)",
+            "",
+            "[portfolio_manager] Rationale: " + state.get("pm_rationale", ""),
+            "[portfolio_manager] Proposed weights by asset class: "
+            + _by_group(state, state["proposed_weights"], "asset_class"),
+            "",
+            "[risk_review] Adjustments: " + ("; ".join(state.get("risk_adjustments") or []) or "none"),
+            "[risk_review] Final exposure per limit: " + exposures,
+            "Final weights by asset class: " + _by_group(state, state["final_weights"], "asset_class"),
+            "Final weights by jurisdiction: " + _by_group(state, state["final_weights"], "jurisdiction"),
+            "Final weights per asset: " + held,
+            "",
+            "[risk_manager] Commentary: " + state.get("risk_commentary", ""),
+            "",
+            "[controls] Analyst consistency flags: " + ("; ".join(state.get("analyst_flags") or []) or "none"),
+        ]
+    )
+
+
+def report_writer_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+    """Write the report's prose. Unlike the other agents, a failure here does not stop the run.
+
+    The weights do not depend on this node, so if the model fails twice the
+    report falls back to the agents' own texts and a flag says so. That is why
+    the retry is written out here instead of using the graph's retry policy
+    (which would fail the whole date after the last attempt).
+    """
+    context = runtime.context
+    llm = get_llm(context.model).with_structured_output(ReportDraft)
+    messages = [SystemMessage(REPORT_WRITER_PROMPT), HumanMessage(_writer_briefing(state, context))]
+    last_error = None
+    for _ in range(2):
+        try:
+            draft: ReportDraft = llm.invoke(messages, config={"run_name": "report_writer_llm"})
+            break
+        except Exception as error:  # invalid structured output, CLI error, ...
+            last_error = error
+    else:
+        return {"report_draft": {}, "report_flags": [
+            f"The report writer failed ({last_error}); the report shows the agents' own texts only."
+        ]}
+
+    draft_dict = draft.model_dump()
+    # Keep one commentary per section, in report order (a duplicate is dropped, a missing one is flagged).
+    by_section = {item["section"]: item for item in reversed(draft_dict["sections"])}
+    draft_dict["sections"] = [by_section[s] for s in REPORT_SECTIONS if s in by_section]
+    return {"report_draft": draft_dict, "report_flags": check_report(draft_dict, state, context.constraints)}
