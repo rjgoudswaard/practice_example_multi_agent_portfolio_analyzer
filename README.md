@@ -34,7 +34,8 @@ multi_agent_portfolio_analyzer/
 │   ├── data.py      # read_assets(as_of=...): never returns data after the date
 │   ├── metrics.py   # return, volatility, Sharpe-like score
 │   ├── portfolio.py # normalise weights, check constraints, rebalance
-│   ├── report.py    # build_report(result, path): the PDF
+│   ├── report.py    # build_report(result, path): the PDF (summary, process, one page per node)
+│   ├── charts.py    # charts + workflow diagram, shared by report and notebook
 │   └── make_practice_data.py  # generates the synthetic data
 ├── systems/         # The multi-agent system itself: most work happens here
 │   ├── agents.py    # Agent definitions (prompts, output schemas, node functions)

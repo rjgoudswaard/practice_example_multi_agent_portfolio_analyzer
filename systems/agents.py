@@ -17,13 +17,14 @@ import pandas as pd
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
 from langchain.agents.structured_output import ToolStrategy
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
 from core.llm import get_llm
 from systems.state import PortfolioState, RunContext
 from systems.tools import get_asset_statistics
+from utils.checks import check_analyst
 from utils.portfolio import normalise_weights
 
 # --- Output schemas ----------------------------------------------------------
@@ -106,18 +107,34 @@ def analyst_node(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
         raise ValueError("The analyst reached its call limit without producing a report")
 
     # The agent's conversation stays private to this node; only the results and
-    # a record of its tool calls go into the shared state.
-    tool_calls = [
-        {"tool": call["name"], "arguments": call["args"]}
-        for message in result["messages"]
-        if isinstance(message, AIMessage)
-        for call in message.tool_calls
-        if call["name"] == get_asset_statistics.name
-    ]
+    # a record of its tool calls go into the shared state. Each call is matched
+    # with its result message to record whether it actually returned data.
+    tool_results = {message.tool_call_id: message for message in result["messages"] if isinstance(message, ToolMessage)}
+    tool_calls = []
+    for message in result["messages"]:
+        if not isinstance(message, AIMessage):
+            continue
+        for call in message.tool_calls:
+            if call["name"] != get_asset_statistics.name:
+                continue
+            reply = tool_results.get(call["id"])
+            ok = reply is not None and reply.status != "error" and not str(reply.content).startswith("Error")
+            tool_calls.append({"tool": call["name"], "arguments": call["args"], "ok": ok})
+
+    signals = [signal.model_dump() for signal in report.signals]
+    # Deterministic check: does what the analyst says match what it actually did?
+    flags = check_analyst(
+        summary=report.summary,
+        signals=signals,
+        tool_calls=tool_calls,
+        universe=[row["asset_id"] for row in state["asset_stats"]],
+        lookback_days=runtime.context.lookback_days,
+    )
     return {
         "analyst_summary": report.summary,
-        "signals": [signal.model_dump() for signal in report.signals],
+        "signals": signals,
         "analyst_tool_calls": tool_calls,
+        "analyst_flags": flags,
     }
 
 

@@ -9,8 +9,13 @@ LangGraph concepts used here:
 * nodes are functions `(state, runtime) -> dict of changed keys`;
 * edges fix the order; a conditional edge calls a router function that reads
   the state and returns the name of the next node;
-* a retry policy re-runs a node that raised (e.g. the model returned bad output).
+* a retry policy re-runs a node that raised (e.g. the model returned bad output);
+* a reducer on the `trace` key: every node appends an entry instead of
+  overwriting, so the final state records the path the run took.
 """
+
+import time
+from collections.abc import Callable
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
@@ -66,6 +71,32 @@ def after_risk_review(state: PortfolioState, runtime: Runtime[RunContext]) -> st
     return "risk_manager"
 
 
+# --- Traceability ----------------------------------------------------------------
+
+
+def traced(name: str, node: Callable) -> Callable:
+    """Wrap a node so every run of it appends one entry to `state["trace"]`.
+
+    The entry says which node ran, how long it took and which state keys it
+    wrote. For the risk loop it also keeps the breaches and adjustments of that
+    pass, which would otherwise be overwritten by the next pass.
+    """
+
+    def run_and_record(state: PortfolioState, runtime: Runtime[RunContext]) -> dict:
+        started = time.perf_counter()
+        update = node(state, runtime) or {}
+        entry = {"node": name, "seconds": round(time.perf_counter() - started, 2), "wrote": sorted(update)}
+        if "breaches" in update:
+            entry["breaches"] = update["breaches"]
+        if "risk_adjustments" in update:
+            entry["adjustments"] = update["risk_adjustments"]
+        if update.get("analyst_flags"):
+            entry["flags"] = len(update["analyst_flags"])
+        return {**update, "trace": [entry]}  # a one-item list: the reducer appends it
+
+    return run_and_record
+
+
 # --- Graph ---------------------------------------------------------------------
 
 
@@ -74,12 +105,12 @@ def build_workflow():
 
     llm_retry = RetryPolicy(max_attempts=2)  # one retry if a model call fails or returns invalid output
 
-    graph.add_node("statistics", statistics_node)
-    graph.add_node("analyst", analyst_node, retry_policy=llm_retry)
-    graph.add_node("portfolio_manager", portfolio_manager_node, retry_policy=llm_retry)
-    graph.add_node("risk_review", risk_review_node)
-    graph.add_node("rebalance", rebalance_node)
-    graph.add_node("risk_manager", risk_manager_node, retry_policy=llm_retry)
+    graph.add_node("statistics", traced("statistics", statistics_node))
+    graph.add_node("analyst", traced("analyst", analyst_node), retry_policy=llm_retry)
+    graph.add_node("portfolio_manager", traced("portfolio_manager", portfolio_manager_node), retry_policy=llm_retry)
+    graph.add_node("risk_review", traced("risk_review", risk_review_node))
+    graph.add_node("rebalance", traced("rebalance", rebalance_node))
+    graph.add_node("risk_manager", traced("risk_manager", risk_manager_node), retry_policy=llm_retry)
 
     graph.add_edge(START, "statistics")
     graph.add_edge("statistics", "analyst")

@@ -10,8 +10,9 @@ by the model). The reporting date lives there, which is how look-ahead is
 prevented: tools take the date from the context, never from the model.
 """
 
+import operator
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import Annotated, TypedDict
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,8 @@ class PortfolioState(TypedDict, total=False):
     # analyst node (LLM agent with a tool)
     analyst_summary: str
     signals: list[dict]            # per asset: asset_id, signal (high/neutral/low), rationale
-    analyst_tool_calls: list[dict] # which tool calls the analyst made (traceability)
+    analyst_tool_calls: list[dict] # which tool calls the analyst made and whether each returned data
+    analyst_flags: list[str]       # where the analyst's text contradicts its trace (empty = none found)
 
     # portfolio_manager node (LLM, structured output)
     proposed_weights: dict[str, float]
@@ -50,3 +52,10 @@ class PortfolioState(TypedDict, total=False):
 
     # risk_manager node (LLM, plain text)
     risk_commentary: str
+
+    # every node (added by the `traced` wrapper in workflow.py)
+    # LangGraph concept: a *reducer*. Normally a returned value replaces the old
+    # one. With `Annotated[list, operator.add]`, LangGraph combines old and new
+    # with `old + new`, so each node's entry is appended and the list records
+    # the path the run took (including how often the risk loop ran).
+    trace: Annotated[list[dict], operator.add]  # per node run: node, seconds, keys written, ...
